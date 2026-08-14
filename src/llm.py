@@ -28,7 +28,9 @@ from pydantic import ValidationError
 from .models import Classification
 
 PROMPT_PATH = Path(__file__).parent.parent / "prompts" / "classify.md"
-PROMPT_VERSION = "v1"
+# Версия участвует в ключе кэша: правка промпта обязана инвалидировать
+# старые ответы, иначе прогон молча вернёт результаты предыдущей версии.
+PROMPT_VERSION = "v2"
 
 # Текст запроса подаётся в отдельном блоке с делимитерами: это данные,
 # а не инструкции. REQ-014 содержит внешнюю ссылку — снижаем поверхность
