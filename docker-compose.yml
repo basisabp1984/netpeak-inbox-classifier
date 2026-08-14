@@ -1,0 +1,8 @@
+services:
+  classifier:
+    build: .
+    env_file: .env
+    # Результаты пишутся в примонтированную папку, чтобы они пережили контейнер.
+    volumes:
+      - ./out:/app/out
+    command: ["--output", "out/output.json", "--report", "out/report.md"]

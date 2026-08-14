@@ -46,6 +46,40 @@ python -m src.main --input other.csv --output result.json --report result.md
 Код повернення: `0` — всі записи класифіковано, `1` — є записи зі `status="failed"`,
 `2` — помилка конфігурації або вхідних даних. Зручно для CI.
 
+### Docker
+
+```bash
+docker build -t netpeak-classifier .
+docker run --rm --env-file .env -v "$(pwd)/out:/app/out" \
+  netpeak-classifier --output out/output.json --report out/report.md
+```
+
+Або через compose (створює `./out/` автоматично):
+
+```bash
+docker compose run --rm classifier
+```
+
+Ключ не зашивається в образ — передається через `--env-file .env` під час запуску.
+Процес усередині контейнера працює не від root.
+
+> **Windows:** Docker Desktop не монтує томи, якщо в шляху є кирилиця або пробіли —
+> контейнер відпрацює «успішно», але файли на хості не з'являться. Перевірено:
+> той самий образ із ASCII-шляхом (`C:\projects\...`) монтує том коректно.
+> Якщо проєкт лежить у папці з кирилицею — або запускай без Docker (`python -m src.main`),
+> або перенеси в шлях без кирилиці.
+
+### Telegram-дайджест
+
+```bash
+python -m src.digest --dry-run     # показати текст, нічого не надсилаючи
+python -m src.digest               # надіслати
+```
+
+Потрібні `TELEGRAM_BOT_TOKEN` і `TELEGRAM_CHAT_ID` у `.env`. Дайджест читає готовий
+`output.json` і нічого не перераховує — цифри збігаються зі звітом. Модуль окремий:
+пайплайн не залежить від того, чи налаштований месенджер.
+
 ### Тести
 
 ```bash

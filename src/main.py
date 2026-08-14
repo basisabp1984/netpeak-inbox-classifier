@@ -83,10 +83,23 @@ def main(argv: list[str] | None = None) -> int:
         items=items,
     )
 
-    Path(args.output).write_text(
-        result.model_dump_json(indent=2, exclude_none=False), encoding="utf-8"
-    )
-    Path(args.report).write_text(build_report(result), encoding="utf-8")
+    # Директорию создаём сами: путь может указывать в ещё не существующую папку
+    # (например, примонтированный том в Docker). Падать после того, как работа
+    # с LLM уже оплачена, — худший из возможных моментов.
+    payload = result.model_dump_json(indent=2, exclude_none=False)
+    try:
+        for target, content in ((args.output, payload), (args.report, build_report(result))):
+            path = Path(target)
+            if path.parent != Path(""):
+                path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+    except OSError as exc:
+        # Работа с LLM уже оплачена — терять её из-за проблемы с путём нельзя.
+        fallback = Path("output.fallback.json")
+        fallback.write_text(payload, encoding="utf-8")
+        print(f"Не удалось записать в {args.output}: {exc}", file=sys.stderr)
+        print(f"Результат сохранён в {fallback.resolve()}", file=sys.stderr)
+        return 1
 
     print(f"\nГотово. Успешно: {ok}, сбоев: {len(items) - ok}")
     print(f"  {args.output}")
