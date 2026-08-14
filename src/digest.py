@@ -92,10 +92,48 @@ def send(text: str, token: str, chat_id: str) -> None:
     ).encode()
 
     req = urllib.request.Request(TELEGRAM_API.format(token=token), data=payload)
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        body = json.loads(resp.read())
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            body = json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        # Telegram присылает причину в теле ответа, а не в статусе. Без её
+        # чтения пользователь видит «400 Bad Request» и не понимает, что делать,
+        # хотя API прямо пишет, например, «chat not found».
+        raise RuntimeError(_explain_http_error(exc)) from exc
+
     if not body.get("ok"):
-        raise RuntimeError(f"Telegram API вернул ошибку: {body}")
+        raise RuntimeError(f"Telegram API вернул ошибку: {body.get('description', body)}")
+
+
+def _explain_http_error(exc: urllib.error.HTTPError) -> str:
+    """Превращает ответ Telegram в понятное объяснение с подсказкой.
+
+    Самая частая причина отказа не техническая: бот физически не может
+    написать человеку первым, пока тот не нажал Start. Об этом стоит
+    сказать прямо, а не оставлять пользователя с кодом 400.
+    """
+    try:
+        body = json.loads(exc.read())
+        description = body.get("description", "")
+    except (json.JSONDecodeError, OSError, ValueError):
+        description = ""
+
+    hints = {
+        "chat not found": (
+            "чат не найден. Открой своего бота в Telegram и нажми Start — "
+            "бот не может написать первым, пока с ним не заговорили. "
+            "Проверь также TELEGRAM_CHAT_ID."
+        ),
+        "bot was blocked": "бот заблокирован получателем — разблокируй его в Telegram.",
+        "unauthorized": "неверный TELEGRAM_BOT_TOKEN — проверь значение в .env.",
+        "can't parse entities": "Telegram не смог разобрать разметку сообщения (ошибка в HTML).",
+    }
+    low = description.lower()
+    for marker, hint in hints.items():
+        if marker in low:
+            return f"Telegram отклонил запрос: {description}\n  → {hint}"
+
+    return f"Telegram отклонил запрос (HTTP {exc.code}): {description or exc.reason}"
 
 
 def main(argv: list[str] | None = None) -> int:
