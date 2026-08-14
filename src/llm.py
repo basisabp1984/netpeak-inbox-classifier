@@ -20,6 +20,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
+import time
 from pathlib import Path
 
 from openai import APIError, APITimeoutError, OpenAI, RateLimitError
@@ -73,6 +75,8 @@ class Classifier:
         self.model = model or os.getenv("LLM_MODEL", "gpt-4o-mini")
         self.temperature = float(temperature if temperature is not None else os.getenv("LLM_TEMPERATURE", "0"))
         self.max_retries = int(max_retries if max_retries is not None else os.getenv("LLM_MAX_RETRIES", "2"))
+        self.backoff_base = float(os.getenv("LLM_BACKOFF_BASE", "2"))
+        self.max_backoff = float(os.getenv("LLM_MAX_BACKOFF", "30"))
         self.system_prompt = PROMPT_PATH.read_text(encoding="utf-8")
         self.cache_dir = cache_dir
         if self.cache_dir:
@@ -153,17 +157,43 @@ class Classifier:
                     }
                 )
 
+            except LlmFailure as exc:
+                # Отказ модели или обрыв по длине. Раньше это исключение
+                # пролетало наружу мимо цикла, и попытки не тратились —
+                # запись падала с первого раза, хотя повтор мог помочь.
+                last_error = str(exc)
+                last_raw = exc.raw_output or last_raw
+
             except (RateLimitError, APITimeoutError) as exc:
-                # Лимиты и таймауты — не вина контракта, но попытки те же.
+                # Лимиты и таймауты: повторять сразу бессмысленно — нужен
+                # backoff, иначе три попытки подряд упрутся в тот же лимит.
                 last_error = f"{type(exc).__name__}: {exc}"
+                self._sleep_before_retry(attempt, exc)
 
             except APIError as exc:
                 last_error = f"{type(exc).__name__}: {exc}"
+                self._sleep_before_retry(attempt, exc)
 
             except json.JSONDecodeError as exc:
                 last_error = f"модель вернула не-JSON: {exc}"
 
         raise LlmFailure(last_error, last_raw, self.max_retries + 1)
+
+    def _sleep_before_retry(self, attempt: int, exc: Exception) -> None:
+        """Экспоненциальный backoff с уважением к Retry-After.
+
+        Сервер лучше знает, когда можно повторить: если он прислал заголовок,
+        собственная формула его не улучшит. Джиттер — чтобы параллельные
+        потоки не пошли на повтор одновременно и не создали новый всплеск.
+        """
+        retry_after = _retry_after_seconds(exc)
+        if retry_after is not None:
+            delay = min(retry_after, self.max_backoff)
+        else:
+            delay = min(self.backoff_base * (2 ** (attempt - 1)), self.max_backoff)
+            delay *= 0.5 + random.random()  # джиттер 50–150%
+
+        time.sleep(delay)
 
     def _call_api(self, messages: list[dict[str, str]]) -> str:
         """Слой 1: Structured Outputs — схема на стороне API."""
@@ -188,6 +218,21 @@ class Classifier:
             raise LlmFailure("ответ обрезан по лимиту токенов", choice.message.content, 1)
 
         return choice.message.content or ""
+
+
+def _retry_after_seconds(exc: Exception) -> float | None:
+    """Достаёт Retry-After из ответа, если сервер его прислал."""
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None)
+    if not headers:
+        return None
+    raw = headers.get("retry-after") or headers.get("Retry-After")
+    if not raw:
+        return None
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        return None  # формат HTTP-date не поддерживаем — упадём на формулу
 
 
 def _format_validation_error(exc: ValidationError) -> str:
